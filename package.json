@@ -1,0 +1,9 @@
+{
+  "name":"asyrofotp-pterodactyl-auto-sync",
+  "version":"1.0.0",
+  "private":true,
+  "type":"commonjs",
+  "engines":{"node":">=18"},
+  "scripts":{"start":"node src/index.js","check":"node --check src/index.js && node --check src/providers.js && node --check src/reconcile.js && node --check src/backup.js","test":"node --test"}
+  ,"dependencies":{"pg":"^8.13.1"}
+}

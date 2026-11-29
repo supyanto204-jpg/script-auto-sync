@@ -1,0 +1,45 @@
+{
+  "database": {
+    "connectionString": "postgresql://USER:PASSWORD@HOST:5432/DATABASE",
+    "ssl": true,
+    "poolMax": 4
+  },
+  "intervals": {
+    "pendingPollMs": 5000,
+    "reconciliationMs": 300000,
+    "providerTimeoutMs": 9000,
+    "batchSize": 50
+  },
+  "providers": {
+    "premium": {
+      "baseUrl": "https://YOUR_PREMIUM_API_BASE",
+      "apiKey": "YOUR_API_SERVER_PREMIUM"
+    },
+    "ekonomi": {
+      "baseUrl": "https://www.ditznesia.com/api/dev/",
+      "apiKey": "YOUR_DITZNESIA_API_KEY",
+      "server": 6,
+      "statusPath": "status"
+    },
+    "wijayaPay": {
+      "baseUrl": "https://YOUR_WIJAYAPAY_BASE",
+      "apiKey": "YOUR_WIJAYA_PAY_API",
+      "merchantCode": "YOUR_WIJAYA_PAY_KODE_MERCHANT",
+      "statusPath": "SET_OFFICIAL_CHECK_STATUS_ENDPOINT",
+      "method": "GET",
+      "referenceParameter": "ref_id"
+    }
+  },
+  "reconciliation": {
+    "enabled": true,
+    "mode": "audit",
+    "openingBalanceByUserId": {}
+  },
+  "backup": {
+    "enabled": true,
+    "directory": "./backups",
+    "timezone": "Asia/Jakarta",
+    "encryptionKey": "SET_SAME_API_ENCRYPTION_KEY_MINIMUM_32_CHARS",
+    "keepLast": 168
+  }
+}
