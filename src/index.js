@@ -19,7 +19,8 @@ const intervals = config.intervals || {};
 const POLL_MS = Math.max(1000, Number(intervals.pendingPollMs)||5000);
 const RECON_MS = Math.max(60000, Number(intervals.reconciliationMs)||300000);
 const TIMEOUT = Math.max(3000, Number(intervals.providerTimeoutMs)||9000);
-const BATCH = Math.min(200, Math.max(1, Number(intervals.batchSize)||50));
+const BATCH = Math.min(100, Math.max(1, Number(intervals.batchSize)||20));
+const ORDER_POLL_INTERVAL_MS = Math.max(POLL_MS, Number(intervals.orderPollIntervalMs)||15000);
 let stopping = false, polling = false, reconciling = false, backupTimer = null, lockClient = null;
 
 async function acquireLock() {
@@ -28,7 +29,9 @@ async function acquireLock() {
   if (!result.rows[0].locked) throw new Error('Another worker already holds the PostgreSQL advisory lock');
 }
 async function pollOrder(order) {
-  const provider = await pollOtpOrder(order, config, TIMEOUT);
+  logger.info('otp_poll_started', { orderId:order.order_id, server:order.server, currentStatus:order.status });
+  const provider = await pollOtpOrder(order, config, TIMEOUT, logger);
+  logger.info('otp_poll_normalized', { orderId:order.order_id, providerResult:provider });
   if (!provider) return;
   const client = await pool.connect();
   try {
@@ -95,17 +98,21 @@ async function pollCycle() {
   if (polling || stopping) return;
   polling = true;
   try {
-    const orders = await pool.query("SELECT * FROM orders WHERE status IN ('pending','received') AND server IN ('premium','ekonomi6') ORDER BY COALESCE(last_synced_at,created_at) ASC LIMIT $1", [BATCH]);
+    const orders = await pool.query("SELECT * FROM orders WHERE status IN ('pending','received') AND server IN ('premium','ekonomi6') AND COALESCE(last_checked_at,last_synced_at,created_at) <= NOW() - ($2::bigint * INTERVAL '1 millisecond') ORDER BY COALESCE(last_checked_at,last_synced_at,created_at) ASC LIMIT $1", [BATCH, ORDER_POLL_INTERVAL_MS]);
+    logger.info('otp_poll_batch_selected', { count:orders.rowCount, orderIds:orders.rows.map(row=>row.order_id), statuses:['pending','received'], perOrderIntervalMs:ORDER_POLL_INTERVAL_MS, batchSize:BATCH });
     for (const order of orders.rows) {
       if (stopping) break;
       try { await pollOrder(order); }
-      catch (error) { logger.warn('otp_poll_failed', { orderId:order.order_id, server:order.server, message:error.message }); }
+      catch (error) {
+        await pool.query("UPDATE orders SET last_checked_at=NOW(), sync_attempt_count=COALESCE(sync_attempt_count,0)+1 WHERE id=$1 AND status IN ('pending','received')", [order.id]).catch(dbError => logger.error('otp_poll_failure_timestamp_failed', { orderId:order.order_id, message:dbError.message }));
+        logger.warn('otp_poll_failed', { orderId:order.order_id, server:order.server, message:error.message, stack:error.stack });
+      }
     }
     const deposits = await pool.query("SELECT * FROM deposits WHERE status='pending' ORDER BY COALESCE(last_synced_at,created_at) ASC LIMIT $1", [BATCH]);
     for (const deposit of deposits.rows) {
       if (stopping) break;
       try {
-        const payment = await pollWijayaDeposit(deposit, config, TIMEOUT);
+        const payment = await pollWijayaDeposit(deposit, config, TIMEOUT, logger);
         if (payment.status) await settleDeposit(deposit, payment);
       } catch (error) { logger.warn('deposit_poll_failed', { referenceId:deposit.reference_id, message:error.message }); }
     }
@@ -153,7 +160,7 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 async function main() {
   await pool.query('SELECT 1');
   await acquireLock();
-  logger.info('worker_started', { pendingPollMs:POLL_MS, reconciliationMs:RECON_MS, backupTimezone:config.backup?.timezone || 'Asia/Jakarta' });
+  logger.info('worker_started', { pendingPollMs:POLL_MS, orderPollIntervalMs:ORDER_POLL_INTERVAL_MS, batchSize:BATCH, reconciliationMs:RECON_MS, backupTimezone:config.backup?.timezone || 'Asia/Jakarta' });
   await pollCycle();
   await reconciliationCycle();
   setInterval(pollCycle, POLL_MS);
