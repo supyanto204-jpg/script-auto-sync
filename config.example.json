@@ -42,5 +42,11 @@
     "timezone": "Asia/Jakarta",
     "encryptionKey": "SET_SAME_API_ENCRYPTION_KEY_MINIMUM_32_CHARS",
     "keepLast": 168
+  },
+  "networking": {
+    "userAgent": "AsyrofOTP-AutoSync/1.1 (+https://asyrofotp.my.id)",
+    "localAddress": "",
+    "maxConnectionsPerProvider": 2,
+    "notes": "localAddress only binds an IPv4 address assigned to this VPS; leave empty otherwise."
   }
 }
