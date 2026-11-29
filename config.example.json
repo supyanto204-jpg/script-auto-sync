@@ -9,7 +9,7 @@
     "orderPollIntervalMs": 15000,
     "reconciliationMs": 300000,
     "providerTimeoutMs": 9000,
-    "batchSize": 50
+    "batchSize": 10
   },
   "providers": {
     "premium": {
