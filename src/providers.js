@@ -39,6 +39,7 @@ async function jsonRequest(url, options = {}, timeoutMs = 9000, logger = null, c
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let responseDiagnostic = null;
   try {
     const response = await fetch(url, {
       ...options, signal: controller.signal,
@@ -51,6 +52,7 @@ async function jsonRequest(url, options = {}, timeoutMs = 9000, logger = null, c
     try { parsed = body ? JSON.parse(body) : {}; }
     catch (error) { parseError = error.message; }
     const responseHeaders = Object.fromEntries([...response.headers.entries()].map(([key, value]) => [key, redactValue(value, key)]));
+    responseDiagnostic = { requestId, provider:context.provider || 'unknown', operation:context.operation || 'request', method, url:safeUrl(url), status:response.status, statusText:response.statusText, durationMs, responseHeaders, responseBody:parsed === null ? body : parsed, rawBody:body };
     emit(logger, response.ok && !parseError ? 'info' : 'warn', 'provider_response', {
       requestId, provider: context.provider || 'unknown', operation: context.operation || 'request',
       status: response.status, statusText: response.statusText, ok: response.ok,
@@ -66,6 +68,7 @@ async function jsonRequest(url, options = {}, timeoutMs = 9000, logger = null, c
     return parsed;
   } catch (error) {
     const normalized = error.name === 'AbortError' ? new Error('Provider request timeout after ' + timeoutMs + 'ms') : error;
+    if (responseDiagnostic) normalized.providerContext = responseDiagnostic;
     emit(logger, 'error', 'provider_request_error', {
       requestId, provider: context.provider || 'unknown', operation: context.operation || 'request',
       method, url: safeUrl(url), durationMs: Date.now() - startedAt,
