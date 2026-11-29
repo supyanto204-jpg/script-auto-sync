@@ -33,7 +33,7 @@ Every provider call logs a request record (method, sanitized URL/headers/body, p
 7. Keep the `backups/` directory on persistent storage.
 
 ## Provider configuration
-- Premium uses the website's `PREMIUM_BASE`, `API_SERVER_PREMIUM`, and GET `/orders/{order_id}` contract.
+- PREMIUM (SMSCode) must use `https://api.smscode.gg/v1` — do not use `https://smscode.gg` because that is the website host and may return the HTML login page with HTTP 200. The worker calls GET `/orders/{order_id}` with `Authorization: Bearer <API token>` and validates the JSON `{ success: true, data: ... }` envelope. Generate the API token from SMSCode Account Settings.
 - EKONOMI uses Ditznesia server 6 internally; the website-facing server label is not changed. API key, status path, and server number are configurable.
 - The current website code includes WijayaPay payment creation/webhook normalization but no verified polling-status URL in the checked source. Therefore `providers.wijayaPay.statusPath` must be filled from the merchant's official Cek Status API documentation. The worker intentionally does not guess that endpoint. Until configured, deposit polling logs a clear warning and webhook remains the authoritative path.
 
