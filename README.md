@@ -3,7 +3,12 @@
 This is a standalone Node.js process for a Pterodactyl server. It is not a Vercel Function and does not deploy to Vercel. It connects directly to the same PostgreSQL database used by the AsyrofOTP backend.
 
 ## Schedules
-- Pending OTP orders and pending deposits: poll every 5 seconds.
+- Pending deposits: poll every 5 seconds.
+- OTP polling cycle runs every 5 seconds, but each active OTP order is checked at most once per `orderPollIntervalMs` (default 15 seconds). Only `pending` and `received` orders are eligible; terminal orders are excluded. Failed requests also update the last-check timestamp so a failing provider is not hammered every cycle.
+- OTP polling is sequential and oldest-check-first; reduce `batchSize` or increase `orderPollIntervalMs` if provider rate limits are strict.
+
+## Provider request logs
+Every provider call logs a request record (method, sanitized URL/headers/body, provider, operation, order/reference ID), the complete response (HTTP status, duration, response headers, parsed body and raw body), and errors with stack traces. API keys, tokens, signatures, passwords and similar credential fields are redacted from request logs. Treat provider responses as sensitive because they may contain phone numbers and OTP messages; restrict access to Pterodactyl console logs and retention.
 - Balance reconciliation: every 5 minutes.
 - Database snapshot backup: at every local clock-hour boundary (00:00, 01:00, 02:00, ...), timezone defaults to Asia/Jakarta. It is not scheduled one hour after process start.
 - PostgreSQL advisory lock prevents two copies from running concurrently.
