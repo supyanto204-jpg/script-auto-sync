@@ -1,5 +1,34 @@
 'use strict';
 const crypto = require('node:crypto');
+const { Agent } = require('undici');
+
+const providerAgents = new Map();
+const providerCooldowns = new Map();
+const providerFailures = new Map();
+function getAgent(context = {}) {
+  const key = context.provider || 'default';
+  if (!providerAgents.has(key)) {
+    const net = context.networking || {};
+    const connect = { timeout:10000, ...(net.localAddress ? { localAddress:net.localAddress } : {}) };
+    providerAgents.set(key, new Agent({ connections:2, pipelining:1, keepAliveTimeout:30000, keepAliveMaxTimeout:60000, connect }));
+  }
+  return providerAgents.get(key);
+}
+function cooldownError(provider, until) {
+  const error = new Error('Provider cooldown active until ' + new Date(until).toISOString());
+  error.code = 'PROVIDER_COOLDOWN'; error.retryAt = new Date(until).toISOString(); error.provider = provider;
+  return error;
+}
+function setProviderCooldown(provider, response) {
+  const status = response.status;
+  if (![403, 429, 502, 503, 504].includes(status)) { if (status < 500) providerFailures.delete(provider); return; }
+  const failures = (providerFailures.get(provider) || 0) + 1;
+  providerFailures.set(provider, failures);
+  const retryAfter = Number(response.headers.get('retry-after'));
+  const delay = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter * 1000, 15 * 60 * 1000) : Math.min(1000 * (2 ** Math.min(failures, 9)), 15 * 60 * 1000);
+  const until = Date.now() + delay;
+  providerCooldowns.set(provider, until);
+}
 
 function redactValue(value, key = '') {
   if (/authorization|api.?key|token|secret|password|signature|cookie/i.test(key)) return '[REDACTED]';
@@ -22,11 +51,14 @@ function emit(logger, level, event, fields) {
 }
 async function jsonRequest(url, options = {}, timeoutMs = 9000, logger = null, context = {}) {
   const requestId = crypto.randomUUID();
+  const providerKey = context.provider || 'unknown';
+  const cooldownUntil = providerCooldowns.get(providerKey) || 0;
+  if (cooldownUntil > Date.now()) throw cooldownError(providerKey, cooldownUntil);
   const method = String(options.method || 'GET').toUpperCase();
   const startedAt = Date.now();
   const requestHeaders = context.backendCompatible
     ? { Authorization: options.headers?.Authorization, 'Content-Type': 'application/json' }
-    : { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'AsyrofOTP-Pterodactyl-Worker/1.0', ...(options.headers || {}) };
+    : { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'AsyrofOTP-AutoSync/1.1 (+https://asyrofotp.my.id)', ...(options.headers || {}) };
   let requestBody = options.body;
   if (typeof requestBody === 'string') {
     try { requestBody = redactValue(JSON.parse(requestBody)); } catch { requestBody = '[non-JSON body omitted]'; }
@@ -43,8 +75,10 @@ async function jsonRequest(url, options = {}, timeoutMs = 9000, logger = null, c
   try {
     const response = await fetch(url, {
       ...options, signal: controller.signal,
+      dispatcher:getAgent({ ...context, networking:context.networking }),
       headers: requestHeaders
     });
+    setProviderCooldown(providerKey, response);
     const body = await response.text();
     const durationMs = Date.now() - startedAt;
     let parsed = null;
@@ -64,7 +98,12 @@ async function jsonRequest(url, options = {}, timeoutMs = 9000, logger = null, c
     if (context.backendCompatible && (!response.ok || parsed.success === false)) {
       throw new Error(parsed?.error?.message || parsed?.message || 'Provider error');
     }
-    if (!response.ok) throw new Error('Provider HTTP ' + response.status + ': ' + body);
+    if (!response.ok) {
+      const error = new Error('Provider HTTP ' + response.status + ': ' + body);
+      error.code = 'PROVIDER_HTTP_' + response.status;
+      error.retryAt = providerCooldowns.get(providerKey) ? new Date(providerCooldowns.get(providerKey)).toISOString() : null;
+      throw error;
+    }
     return parsed;
   } catch (error) {
     const normalized = error.name === 'AbortError' ? new Error('Provider request timeout after ' + timeoutMs + 'ms') : error;
@@ -142,4 +181,5 @@ async function pollWijayaDeposit(deposit, config, timeoutMs, logger = null) {
   if (raw.success === false) throw new Error('WijayaPay status request failed: ' + JSON.stringify(raw));
   return normalizePayment(raw);
 }
-module.exports = { pollOtpOrder, pollWijayaDeposit, normalizePremium, normalizeEkonomi, normalizePayment, wijayaSignature, jsonRequest, safeUrl };
+async function closeProviderAgents() { await Promise.all([...providerAgents.values()].map(agent => agent.close().catch(() => {}))); providerAgents.clear(); }
+module.exports = { pollOtpOrder, pollWijayaDeposit, normalizePremium, normalizeEkonomi, normalizePayment, wijayaSignature, jsonRequest, safeUrl, closeProviderAgents };
