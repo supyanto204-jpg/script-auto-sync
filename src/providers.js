@@ -24,7 +24,9 @@ async function jsonRequest(url, options = {}, timeoutMs = 9000, logger = null, c
   const requestId = crypto.randomUUID();
   const method = String(options.method || 'GET').toUpperCase();
   const startedAt = Date.now();
-  const requestHeaders = { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'AsyrofOTP-Pterodactyl-Worker/1.0', ...(options.headers || {}) };
+  const requestHeaders = context.backendCompatible
+    ? { Authorization: options.headers?.Authorization, 'Content-Type': 'application/json' }
+    : { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'AsyrofOTP-Pterodactyl-Worker/1.0', ...(options.headers || {}) };
   let requestBody = options.body;
   if (typeof requestBody === 'string') {
     try { requestBody = redactValue(JSON.parse(requestBody)); } catch { requestBody = '[non-JSON body omitted]'; }
@@ -56,7 +58,10 @@ async function jsonRequest(url, options = {}, timeoutMs = 9000, logger = null, c
       body: parsed === null ? body : parsed,
       rawBody: body
     });
-    if (parseError) throw new Error('Provider returned non-JSON response (HTTP ' + response.status + '): ' + body);
+    if (parseError) throw new Error(context.backendCompatible ? 'Provider error: ' + response.status : 'Provider returned non-JSON response (HTTP ' + response.status + '): ' + body);
+    if (context.backendCompatible && (!response.ok || parsed.success === false)) {
+      throw new Error(parsed?.error?.message || parsed?.message || 'Provider error');
+    }
     if (!response.ok) throw new Error('Provider HTTP ' + response.status + ': ' + body);
     return parsed;
   } catch (error) {
@@ -94,8 +99,9 @@ async function pollOtpOrder(order, config, timeoutMs, logger = null) {
     const p = config.providers.premium;
     if (!p.apiKey || String(p.apiKey).startsWith('YOUR_')) throw new Error('Premium API key not configured');
     const url = urlFor(p.baseUrl, '/orders/' + encodeURIComponent(order.order_id));
-    const raw = await jsonRequest(url, { headers:{ Authorization:'Bearer ' + p.apiKey } }, timeoutMs, logger, { provider:'PREMIUM', operation:'otp_status', orderId:order.order_id });
-    return normalizePremium(raw.data && typeof raw.data === 'object' ? raw.data : raw);
+    const raw = await jsonRequest(url, { headers:{ Authorization:'Bearer ' + p.apiKey } }, timeoutMs, logger, { provider:'PREMIUM', operation:'otp_status', orderId:order.order_id, backendCompatible:true });
+    // Match api/index.js: premiumFetch() returns response.data, then providerOrderStatus maps that object.
+    return normalizePremium(raw.data);
   }
   if (order.server === 'ekonomi6') {
     const p = config.providers.ekonomi;
