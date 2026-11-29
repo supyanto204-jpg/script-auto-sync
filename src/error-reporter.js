@@ -28,6 +28,7 @@ function createErrorReporter(directory = 'logs/errors') {
       name: err.name,
       message: err.message,
       stack: err.stack || null,
+      providerContext: redact(err.providerContext || null),
       cause: err.cause ? { name:err.cause.name, message:err.cause.message, stack:err.cause.stack || null } : null,
       context: redact(context),
       runtime: { node:process.version, platform:process.platform, arch:process.arch, pid:process.pid }
