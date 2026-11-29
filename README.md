@@ -7,6 +7,13 @@ This is a standalone Node.js process for a Pterodactyl server. It is not a Verce
 - OTP polling cycle runs every 5 seconds, but each active OTP order is checked at most once per `orderPollIntervalMs` (default 15 seconds). Only `pending` and `received` orders are eligible; terminal orders are excluded. Failed requests also update the last-check timestamp so a failing provider is not hammered every cycle.
 - OTP polling is sequential and oldest-check-first; reduce `batchSize` or increase `orderPollIntervalMs` if provider rate limits are strict.
 
+## Provider connection and rate-limit handling
+- Uses a persistent Undici connection pool per provider (keep-alive, low connection count, no request pipelining) and a stable, documented worker User-Agent. This is normal client behavior, not IP spoofing or bot-detection evasion.
+- On HTTP 403, 429, 502, 503, or 504, the worker applies a provider-wide cooldown. It honors a valid `Retry-After` header (capped at 15 minutes), otherwise uses exponential backoff (also capped at 15 minutes). Polling for that provider is skipped during cooldown rather than repeatedly retrying every order.
+- Optional `networking.localAddress` binds outbound connections to an IPv4 address already assigned to the VPS. Leave it empty unless the hosting provider has actually assigned that address to the server. This does not create or spoof an IP.
+- For IP allowlisting, ask the API provider to allowlist the VPS public outbound IPv4. The local bind address and public NAT address may differ; confirm the actual egress IP with the VPS host.
+- Do not add fake `X-Forwarded-For`, `X-Real-IP`, or similar headers. They do not change the TCP source IP and may violate provider rules.
+
 ## Automatic error reports
 When a worker operation fails, the worker writes a separate JSON report to `logs/errors/error-<timestamp>-<id>.json` and appends it to `logs/errors/errors.jsonl`. Reports include the error name/message/stack, event context, and Node runtime metadata. Sensitive values such as credentials, database URLs, bearer tokens, signatures, and passwords are redacted. Reports are generated for OTP polling failures, deposit polling failures, poll-cycle failures, reconciliation failures, backup failures, startup failures, uncaught exceptions, and unhandled promise rejections. Keep `logs/` on persistent storage and restrict access because reports can contain operational identifiers.
 
