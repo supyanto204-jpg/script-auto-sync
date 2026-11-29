@@ -141,11 +141,12 @@ async function pollOtpOrder(order, config, timeoutMs, logger = null) {
     const p = config.providers.premium;
     if (!p.apiKey || String(p.apiKey).startsWith('YOUR_')) throw new Error('Premium API key not configured');
     // SMSCode website host serves HTML pages; API requests must target api.smscode.gg/v1.
-    const apiBase = String(p.baseUrl || '').replace(/\\/+$/, '');
-    if (!/^https:\\/\\/api\\.smscode\\.gg\\/v1$/i.test(apiBase)) {
+    let premiumBase;
+    try { premiumBase = new URL(String(p.baseUrl || '')); } catch { throw new Error('PREMIUM baseUrl is invalid'); }
+    if (premiumBase.protocol !== 'https:' || premiumBase.hostname !== 'api.smscode.gg' || premiumBase.pathname.replace(/\\/+$/, '') !== '/v1') {
       throw new Error('PREMIUM baseUrl must be https://api.smscode.gg/v1 (SMSCode API, not website host)');
     }
-    const url = urlFor(apiBase, 'orders/' + encodeURIComponent(order.order_id));
+    const url = urlFor('https://api.smscode.gg/v1', 'orders/' + encodeURIComponent(order.order_id));
     const raw = await jsonRequest(url, { headers:{ Authorization:'Bearer ' + p.apiKey } }, timeoutMs, logger, { provider:'PREMIUM', operation:'otp_status', orderId:order.order_id, backendCompatible:true, networking:config.networking });
     // Match api/index.js: premiumFetch() returns response.data, then providerOrderStatus maps that object.
     if (!raw || raw.success !== true || !raw.data || typeof raw.data !== 'object') {
