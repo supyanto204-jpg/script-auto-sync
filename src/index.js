@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { Pool } = require('pg');
-const { pollOtpOrder, pollWijayaDeposit } = require('./providers');
+const { pollOtpOrder, pollWijayaDeposit, getProviderCooldown, closeProviderAgents } = require('./providers');
 const { reconcile } = require('./reconcile');
 const { createBackup } = require('./backup');
 const { createErrorReporter } = require('./error-reporter');
@@ -108,6 +108,9 @@ async function pollCycle() {
     logger.info('otp_poll_batch_selected', { count:orders.rowCount, orderIds:orders.rows.map(row=>row.order_id), statuses:['pending'], perOrderIntervalMs:ORDER_POLL_INTERVAL_MS, batchSize:BATCH });
     for (const order of orders.rows) {
       if (stopping) break;
+      const providerName = order.server === 'premium' ? 'PREMIUM' : 'EKONOMI';
+      const cooldownUntil = getProviderCooldown(providerName);
+      if (cooldownUntil) { logger.info('provider_poll_skipped_cooldown', { provider:providerName, orderId:order.order_id, retryAt:new Date(cooldownUntil).toISOString() }); continue; }
       try { await pollOrder(order); }
       catch (error) {
         await pool.query("UPDATE orders SET last_checked_at=NOW(), sync_attempt_count=COALESCE(sync_attempt_count,0)+1 WHERE id=$1 AND status = 'pending'", [order.id]).catch(dbError => logger.error('otp_poll_failure_timestamp_failed', { orderId:order.order_id, message:dbError.message }));
@@ -118,6 +121,8 @@ async function pollCycle() {
     const deposits = await pool.query("SELECT * FROM deposits WHERE status='pending' ORDER BY COALESCE(last_synced_at,created_at) ASC LIMIT $1", [BATCH]);
     for (const deposit of deposits.rows) {
       if (stopping) break;
+      const cooldownUntil = getProviderCooldown('WIJAYAPAY');
+      if (cooldownUntil) { logger.info('provider_poll_skipped_cooldown', { provider:'WIJAYAPAY', referenceId:deposit.reference_id, retryAt:new Date(cooldownUntil).toISOString() }); continue; }
       try {
         const payment = await pollWijayaDeposit(deposit, config, TIMEOUT, logger);
         if (payment.status) await settleDeposit(deposit, payment);
@@ -163,6 +168,7 @@ async function shutdown(signal) {
     lockClient.release();
   }
   await pool.end().catch(()=>{});
+  await closeProviderAgents().catch(()=>{});
   process.exit(0);
 }
 process.on('uncaughtException', error => {
