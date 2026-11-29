@@ -76,7 +76,7 @@ async function jsonRequest(url, options = {}, timeoutMs = 9000, logger = null, c
 }
 function urlFor(base, path) {
   if (!base) throw new Error('Provider baseUrl is not configured');
-  return new URL(String(path || '').replace(/^\\/+/, ''), String(base).replace(/\\/?$/, '/'));
+  return new URL(String(path || '').replace(/^\/+/, ''), String(base).replace(/\/?$/, '/'));
 }
 function normalizePremium(raw) {
   const status = ({ OTP_RECEIVED:'received', COMPLETED:'success', CANCELED:'cancelled', EXPIRED:'expired', ACTIVE:'pending' })[String(raw.status || '').toUpperCase()] || 'pending';
