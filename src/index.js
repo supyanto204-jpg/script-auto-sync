@@ -5,12 +5,18 @@ const { Pool } = require('pg');
 const { pollOtpOrder, pollWijayaDeposit } = require('./providers');
 const { reconcile } = require('./reconcile');
 const { createBackup } = require('./backup');
+const { createErrorReporter } = require('./error-reporter');
 
 const configFile = path.resolve(process.cwd(), 'config.json');
 if (!fs.existsSync(configFile)) throw new Error('config.json not found. Copy config.example.json to config.json and fill credentials.');
 const config = JSON.parse(fs.readFileSync(configFile, 'utf8'));
 const log = (level, event, fields={}) => console[level === 'error' ? 'error' : level === 'warn' ? 'warn' : 'log'](JSON.stringify({ time:new Date().toISOString(), level, event, ...fields }));
 const logger = { info:(e,f)=>log('info',e,f), warn:(e,f)=>log('warn',e,f), error:(e,f)=>log('error',e,f) };
+const errorReporter = createErrorReporter(config?.logging?.errorDirectory || 'logs/errors');
+function reportError(error, context = {}) {
+  const saved = errorReporter.report(error, context);
+  logger.error('error_report_created', { reportId:saved?.reportId || null, file:saved?.file || null, context });
+}
 const db = config.database || {};
 if (!db.connectionString || db.connectionString.includes('USER:PASSWORD')) throw new Error('database.connectionString must be configured');
 const pool = new Pool({ connectionString:db.connectionString, ssl:db.ssl === false ? false : { rejectUnauthorized:false }, max:Math.max(1, Number(db.poolMax)||4), connectionTimeoutMillis:10000, idleTimeoutMillis:30000, statement_timeout:20000 });
@@ -105,7 +111,8 @@ async function pollCycle() {
       try { await pollOrder(order); }
       catch (error) {
         await pool.query("UPDATE orders SET last_checked_at=NOW(), sync_attempt_count=COALESCE(sync_attempt_count,0)+1 WHERE id=$1 AND status = 'pending'", [order.id]).catch(dbError => logger.error('otp_poll_failure_timestamp_failed', { orderId:order.order_id, message:dbError.message }));
-        logger.warn('otp_poll_failed', { orderId:order.order_id, server:order.server, message:error.message, stack:error.stack });
+        const report = errorReporter.report(error, { event:'otp_poll_failed', orderId:order.order_id, server:order.server, status:order.status });
+        logger.warn('otp_poll_failed', { orderId:order.order_id, server:order.server, message:error.message, stack:error.stack, errorReport:report?.file || null, reportId:report?.reportId || null });
       }
     }
     const deposits = await pool.query("SELECT * FROM deposits WHERE status='pending' ORDER BY COALESCE(last_synced_at,created_at) ASC LIMIT $1", [BATCH]);
@@ -114,16 +121,19 @@ async function pollCycle() {
       try {
         const payment = await pollWijayaDeposit(deposit, config, TIMEOUT, logger);
         if (payment.status) await settleDeposit(deposit, payment);
-      } catch (error) { logger.warn('deposit_poll_failed', { referenceId:deposit.reference_id, message:error.message }); }
+      } catch (error) {
+        const report = errorReporter.report(error, { event:'deposit_poll_failed', referenceId:deposit.reference_id });
+        logger.warn('deposit_poll_failed', { referenceId:deposit.reference_id, message:error.message, stack:error.stack, errorReport:report?.file || null, reportId:report?.reportId || null });
+      }
     }
-  } catch (error) { logger.error('poll_cycle_failed', { message:error.message }); }
+  } catch (error) { reportError(error, { event:'poll_cycle_failed' }); }
   finally { polling = false; }
 }
 async function reconciliationCycle() {
   if (reconciling || stopping) return;
   reconciling = true;
   try { logger.info('reconciliation_finished', await reconcile(pool, config, logger)); }
-  catch (error) { logger.error('reconciliation_failed', { message:error.message }); }
+  catch (error) { reportError(error, { event:'reconciliation_failed' }); }
   finally { reconciling = false; }
 }
 function localParts(date, timezone) {
@@ -139,7 +149,7 @@ function scheduleHourlyBackup() {
   backupTimer = setTimeout(async () => {
     if (stopping) return;
     try { await createBackup(pool, config, logger); }
-    catch (error) { logger.error('hourly_backup_failed', { message:error.message }); }
+    catch (error) { reportError(error, { event:'hourly_backup_failed' }); }
     scheduleHourlyBackup();
   }, Math.max(1000, nextHour - Date.now()));
 }
@@ -155,6 +165,14 @@ async function shutdown(signal) {
   await pool.end().catch(()=>{});
   process.exit(0);
 }
+process.on('uncaughtException', error => {
+  reportError(error, { event:'uncaughtException' });
+  process.exit(1);
+});
+process.on('unhandledRejection', reason => {
+  reportError(reason instanceof Error ? reason : new Error(String(reason)), { event:'unhandledRejection' });
+  process.exit(1);
+});
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 async function main() {
@@ -167,4 +185,4 @@ async function main() {
   setInterval(reconciliationCycle, RECON_MS);
   scheduleHourlyBackup();
 }
-main().catch(error => { logger.error('worker_fatal', { message:error.message }); process.exit(1); });
+main().catch(error => { reportError(error, { event:'worker_fatal' }); process.exit(1); });
