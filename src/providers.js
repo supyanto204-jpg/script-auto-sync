@@ -1,28 +1,77 @@
 'use strict';
 const crypto = require('node:crypto');
 
-async function jsonRequest(url, options = {}, timeoutMs = 9000) {
+function redactValue(value, key = '') {
+  if (/authorization|api.?key|token|secret|password|signature|cookie/i.test(key)) return '[REDACTED]';
+  if (Array.isArray(value)) return value.map(item => redactValue(item));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, redactValue(v, k)]));
+  return value;
+}
+function safeUrl(input) {
+  const url = new URL(String(input));
+  for (const key of url.searchParams.keys()) {
+    if (/authorization|api.?key|token|secret|password|signature|key/i.test(key)) url.searchParams.set(key, '[REDACTED]');
+  }
+  return url.toString();
+}
+function safeHeaders(headers = {}) {
+  return Object.fromEntries(Object.entries(headers).map(([key, value]) => [key, redactValue(value, key)]));
+}
+function emit(logger, level, event, fields) {
+  if (logger && typeof logger[level] === 'function') logger[level](event, fields);
+}
+async function jsonRequest(url, options = {}, timeoutMs = 9000, logger = null, context = {}) {
+  const requestId = crypto.randomUUID();
+  const method = String(options.method || 'GET').toUpperCase();
+  const startedAt = Date.now();
+  const requestHeaders = { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'AsyrofOTP-Pterodactyl-Worker/1.0', ...(options.headers || {}) };
+  let requestBody = options.body;
+  if (typeof requestBody === 'string') {
+    try { requestBody = redactValue(JSON.parse(requestBody)); } catch { requestBody = '[non-JSON body omitted]'; }
+  } else if (requestBody && typeof requestBody === 'object') requestBody = redactValue(requestBody);
+  emit(logger, 'info', 'provider_request', {
+    requestId, provider: context.provider || 'unknown', operation: context.operation || 'request',
+    method, url: safeUrl(url), headers: safeHeaders(requestHeaders),
+    body: requestBody == null ? null : requestBody, timeoutMs
+  });
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(url, {
       ...options, signal: controller.signal,
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'AsyrofOTP-Pterodactyl-Worker/1.0', ...(options.headers || {}) }
+      headers: requestHeaders
     });
     const body = await response.text();
-    let parsed;
+    const durationMs = Date.now() - startedAt;
+    let parsed = null;
+    let parseError = null;
     try { parsed = body ? JSON.parse(body) : {}; }
-    catch { throw new Error('Provider returned non-JSON response (HTTP ' + response.status + ')'); }
-    if (!response.ok) throw new Error('Provider HTTP ' + response.status + ': ' + String(parsed.message || parsed.error || 'request failed').slice(0, 180));
+    catch (error) { parseError = error.message; }
+    const responseHeaders = Object.fromEntries([...response.headers.entries()].map(([key, value]) => [key, redactValue(value, key)]));
+    emit(logger, response.ok && !parseError ? 'info' : 'warn', 'provider_response', {
+      requestId, provider: context.provider || 'unknown', operation: context.operation || 'request',
+      status: response.status, statusText: response.statusText, ok: response.ok,
+      durationMs, headers: responseHeaders,
+      body: parsed === null ? body : parsed,
+      rawBody: body
+    });
+    if (parseError) throw new Error('Provider returned non-JSON response (HTTP ' + response.status + '): ' + body);
+    if (!response.ok) throw new Error('Provider HTTP ' + response.status + ': ' + body);
     return parsed;
   } catch (error) {
-    if (error.name === 'AbortError') throw new Error('Provider request timeout');
-    throw error;
+    const normalized = error.name === 'AbortError' ? new Error('Provider request timeout after ' + timeoutMs + 'ms') : error;
+    emit(logger, 'error', 'provider_request_error', {
+      requestId, provider: context.provider || 'unknown', operation: context.operation || 'request',
+      method, url: safeUrl(url), durationMs: Date.now() - startedAt,
+      message: normalized.message, stack: normalized.stack
+    });
+    throw normalized;
   } finally { clearTimeout(timer); }
 }
 function urlFor(base, path) {
   if (!base) throw new Error('Provider baseUrl is not configured');
-  return new URL(String(path || '').replace(/^\/+/, ''), String(base).replace(/\/?$/, '/'));
+  return new URL(String(path || '').replace(/^\\/+/, ''), String(base).replace(/\\/?$/, '/'));
 }
 function normalizePremium(raw) {
   const status = ({ OTP_RECEIVED:'received', COMPLETED:'success', CANCELED:'cancelled', EXPIRED:'expired', ACTIVE:'pending' })[String(raw.status || '').toUpperCase()] || 'pending';
@@ -40,12 +89,12 @@ function normalizePayment(payload) {
   const amount = data.total_dibayar ?? data.total_bayar ?? data.amount ?? root.total_dibayar ?? root.total_bayar ?? root.amount;
   return { status:aliases[raw] || null, amount:amount == null ? null : Number(amount), paymentReference:data.ref_id == null ? (root.ref_id == null ? null : String(root.ref_id)) : String(data.ref_id), qrisId:data.trx_reference == null ? (root.trx_reference == null ? null : String(root.trx_reference)) : String(data.trx_reference), paidAt:data.updated_at || data.paid_at || root.updated_at || root.paid_at || null };
 }
-async function pollOtpOrder(order, config, timeoutMs) {
+async function pollOtpOrder(order, config, timeoutMs, logger = null) {
   if (order.server === 'premium') {
     const p = config.providers.premium;
     if (!p.apiKey || String(p.apiKey).startsWith('YOUR_')) throw new Error('Premium API key not configured');
     const url = urlFor(p.baseUrl, '/orders/' + encodeURIComponent(order.order_id));
-    const raw = await jsonRequest(url, { headers:{ Authorization:'Bearer ' + p.apiKey } }, timeoutMs);
+    const raw = await jsonRequest(url, { headers:{ Authorization:'Bearer ' + p.apiKey } }, timeoutMs, logger, { provider:'PREMIUM', operation:'otp_status', orderId:order.order_id });
     return normalizePremium(raw.data && typeof raw.data === 'object' ? raw.data : raw);
   }
   if (order.server === 'ekonomi6') {
@@ -55,8 +104,8 @@ async function pollOtpOrder(order, config, timeoutMs) {
     url.searchParams.set('apikey', p.apiKey);
     url.searchParams.set('id', String(order.order_id));
     url.searchParams.set('server', String(p.server || 6));
-    const raw = await jsonRequest(url, {}, timeoutMs);
-    if (raw.success === false) throw new Error('EKONOMI status request failed');
+    const raw = await jsonRequest(url, {}, timeoutMs, logger, { provider:'EKONOMI', operation:'otp_status', orderId:order.order_id });
+    if (raw.success === false) throw new Error('EKONOMI status request failed: ' + JSON.stringify(raw));
     return normalizeEkonomi(raw.data && typeof raw.data === 'object' ? raw.data : raw);
   }
   return null;
@@ -64,7 +113,7 @@ async function pollOtpOrder(order, config, timeoutMs) {
 function wijayaSignature(merchant, apiKey, reference) {
   return crypto.createHash('md5').update(String(merchant) + String(apiKey) + String(reference)).digest('hex');
 }
-async function pollWijayaDeposit(deposit, config, timeoutMs) {
+async function pollWijayaDeposit(deposit, config, timeoutMs, logger = null) {
   const p = config.providers.wijayaPay;
   if (!p.statusPath || String(p.statusPath).startsWith('SET_')) throw new Error('WijayaPay official status endpoint has not been configured');
   if (!p.apiKey || !p.merchantCode || String(p.apiKey).startsWith('YOUR_') || String(p.merchantCode).startsWith('YOUR_')) throw new Error('WijayaPay credentials not configured');
@@ -80,8 +129,8 @@ async function pollWijayaDeposit(deposit, config, timeoutMs) {
   } else {
     body = JSON.stringify({ code_merchant:p.merchantCode, [p.referenceParameter || 'ref_id']:reference });
   }
-  const raw = await jsonRequest(url, { method, headers, body }, timeoutMs);
-  if (raw.success === false) throw new Error('WijayaPay status request failed');
+  const raw = await jsonRequest(url, { method, headers, body }, timeoutMs, logger, { provider:'WIJAYAPAY', operation:'deposit_status', referenceId:reference });
+  if (raw.success === false) throw new Error('WijayaPay status request failed: ' + JSON.stringify(raw));
   return normalizePayment(raw);
 }
-module.exports = { pollOtpOrder, pollWijayaDeposit, normalizePremium, normalizeEkonomi, normalizePayment, wijayaSignature };
+module.exports = { pollOtpOrder, pollWijayaDeposit, normalizePremium, normalizeEkonomi, normalizePayment, wijayaSignature, jsonRequest, safeUrl };
