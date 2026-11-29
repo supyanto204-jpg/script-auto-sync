@@ -141,7 +141,7 @@ async function pollOtpOrder(order, config, timeoutMs, logger = null) {
     const p = config.providers.premium;
     if (!p.apiKey || String(p.apiKey).startsWith('YOUR_')) throw new Error('Premium API key not configured');
     const url = urlFor(p.baseUrl, '/orders/' + encodeURIComponent(order.order_id));
-    const raw = await jsonRequest(url, { headers:{ Authorization:'Bearer ' + p.apiKey } }, timeoutMs, logger, { provider:'PREMIUM', operation:'otp_status', orderId:order.order_id, backendCompatible:true });
+    const raw = await jsonRequest(url, { headers:{ Authorization:'Bearer ' + p.apiKey } }, timeoutMs, logger, { provider:'PREMIUM', operation:'otp_status', orderId:order.order_id, backendCompatible:true, networking:config.networking });
     // Match api/index.js: premiumFetch() returns response.data, then providerOrderStatus maps that object.
     return normalizePremium(raw.data);
   }
@@ -152,7 +152,7 @@ async function pollOtpOrder(order, config, timeoutMs, logger = null) {
     url.searchParams.set('apikey', p.apiKey);
     url.searchParams.set('id', String(order.order_id));
     url.searchParams.set('server', String(p.server || 6));
-    const raw = await jsonRequest(url, {}, timeoutMs, logger, { provider:'EKONOMI', operation:'otp_status', orderId:order.order_id });
+    const raw = await jsonRequest(url, {}, timeoutMs, logger, { provider:'EKONOMI', operation:'otp_status', orderId:order.order_id, networking:config.networking });
     if (raw.success === false) throw new Error('EKONOMI status request failed: ' + JSON.stringify(raw));
     return normalizeEkonomi(raw.data && typeof raw.data === 'object' ? raw.data : raw);
   }
@@ -177,9 +177,10 @@ async function pollWijayaDeposit(deposit, config, timeoutMs, logger = null) {
   } else {
     body = JSON.stringify({ code_merchant:p.merchantCode, [p.referenceParameter || 'ref_id']:reference });
   }
-  const raw = await jsonRequest(url, { method, headers, body }, timeoutMs, logger, { provider:'WIJAYAPAY', operation:'deposit_status', referenceId:reference });
+  const raw = await jsonRequest(url, { method, headers, body }, timeoutMs, logger, { provider:'WIJAYAPAY', operation:'deposit_status', referenceId:reference, networking:config.networking });
   if (raw.success === false) throw new Error('WijayaPay status request failed: ' + JSON.stringify(raw));
   return normalizePayment(raw);
 }
 async function closeProviderAgents() { await Promise.all([...providerAgents.values()].map(agent => agent.close().catch(() => {}))); providerAgents.clear(); }
-module.exports = { pollOtpOrder, pollWijayaDeposit, normalizePremium, normalizeEkonomi, normalizePayment, wijayaSignature, jsonRequest, safeUrl, closeProviderAgents };
+function getProviderCooldown(provider) { const until = providerCooldowns.get(provider) || 0; return until > Date.now() ? until : 0; }
+module.exports = { pollOtpOrder, pollWijayaDeposit, normalizePremium, normalizeEkonomi, normalizePayment, wijayaSignature, jsonRequest, safeUrl, closeProviderAgents, getProviderCooldown };
