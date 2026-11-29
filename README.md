@@ -7,6 +7,9 @@ This is a standalone Node.js process for a Pterodactyl server. It is not a Verce
 - OTP polling cycle runs every 5 seconds, but each active OTP order is checked at most once per `orderPollIntervalMs` (default 15 seconds). Only `pending` and `received` orders are eligible; terminal orders are excluded. Failed requests also update the last-check timestamp so a failing provider is not hammered every cycle.
 - OTP polling is sequential and oldest-check-first; reduce `batchSize` or increase `orderPollIntervalMs` if provider rate limits are strict.
 
+## Automatic error reports
+When a worker operation fails, the worker writes a separate JSON report to `logs/errors/error-<timestamp>-<id>.json` and appends it to `logs/errors/errors.jsonl`. Reports include the error name/message/stack, event context, and Node runtime metadata. Sensitive values such as credentials, database URLs, bearer tokens, signatures, and passwords are redacted. Reports are generated for OTP polling failures, deposit polling failures, poll-cycle failures, reconciliation failures, backup failures, startup failures, uncaught exceptions, and unhandled promise rejections. Keep `logs/` on persistent storage and restrict access because reports can contain operational identifiers.
+
 ## Provider request logs
 Every provider call logs a request record (method, sanitized URL/headers/body, provider, operation, order/reference ID), the complete response (HTTP status, duration, response headers, parsed body and raw body), and errors with stack traces. API keys, tokens, signatures, passwords and similar credential fields are redacted from request logs. Treat provider responses as sensitive because they may contain phone numbers and OTP messages; restrict access to Pterodactyl console logs and retention.
 - Balance reconciliation: every 5 minutes.
