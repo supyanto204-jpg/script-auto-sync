@@ -98,13 +98,13 @@ async function pollCycle() {
   if (polling || stopping) return;
   polling = true;
   try {
-    const orders = await pool.query("SELECT * FROM orders WHERE status IN ('pending','received') AND server IN ('premium','ekonomi6') AND COALESCE(last_checked_at,last_synced_at,created_at) <= NOW() - ($2::bigint * INTERVAL '1 millisecond') ORDER BY COALESCE(last_checked_at,last_synced_at,created_at) ASC LIMIT $1", [BATCH, ORDER_POLL_INTERVAL_MS]);
-    logger.info('otp_poll_batch_selected', { count:orders.rowCount, orderIds:orders.rows.map(row=>row.order_id), statuses:['pending','received'], perOrderIntervalMs:ORDER_POLL_INTERVAL_MS, batchSize:BATCH });
+    const orders = await pool.query("SELECT * FROM orders WHERE status = 'pending' AND created_at > NOW() - INTERVAL '30 minutes' AND server IN ('premium','ekonomi6') AND COALESCE(last_checked_at,last_synced_at,created_at) <= NOW() - ($2::bigint * INTERVAL '1 millisecond') ORDER BY COALESCE(last_checked_at,last_synced_at,created_at) ASC LIMIT $1", [BATCH, ORDER_POLL_INTERVAL_MS]);
+    logger.info('otp_poll_batch_selected', { count:orders.rowCount, orderIds:orders.rows.map(row=>row.order_id), statuses:['pending'], perOrderIntervalMs:ORDER_POLL_INTERVAL_MS, batchSize:BATCH });
     for (const order of orders.rows) {
       if (stopping) break;
       try { await pollOrder(order); }
       catch (error) {
-        await pool.query("UPDATE orders SET last_checked_at=NOW(), sync_attempt_count=COALESCE(sync_attempt_count,0)+1 WHERE id=$1 AND status IN ('pending','received')", [order.id]).catch(dbError => logger.error('otp_poll_failure_timestamp_failed', { orderId:order.order_id, message:dbError.message }));
+        await pool.query("UPDATE orders SET last_checked_at=NOW(), sync_attempt_count=COALESCE(sync_attempt_count,0)+1 WHERE id=$1 AND status = 'pending'", [order.id]).catch(dbError => logger.error('otp_poll_failure_timestamp_failed', { orderId:order.order_id, message:dbError.message }));
         logger.warn('otp_poll_failed', { orderId:order.order_id, server:order.server, message:error.message, stack:error.stack });
       }
     }
