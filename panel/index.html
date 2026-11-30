@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>AsyrofOTP · Operations</title>
+<style>
+:root{font-family:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif;color:#e8edf5;background:#0b1020;font-synthesis:none}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 80% -10%,#1d3150 0,transparent 42%),#0b1020}
+main{max-width:1100px;margin:auto;padding:36px 22px 64px}.top{display:flex;justify-content:space-between;gap:18px;align-items:center;margin-bottom:28px}
+h1{font-size:clamp(25px,4vw,36px);letter-spacing:-.04em;margin:0}.sub{color:#91a0b7;margin:8px 0 0;font-size:14px}
+.pill{border:1px solid #27354d;border-radius:999px;padding:8px 12px;color:#a9bad0;font-size:12px}
+.auth,.card{background:#111a2c;border:1px solid #26344b;border-radius:16px;padding:20px;box-shadow:0 14px 36px #0002}
+.auth{display:flex;gap:10px;align-items:center;margin-bottom:20px}.auth input{flex:1;min-width:0}
+input{background:#0b1323;border:1px solid #31415d;color:#e8edf5;border-radius:9px;padding:12px 14px;font:inherit}
+button{border:0;border-radius:9px;background:#4f86f7;color:white;padding:11px 15px;font:600 13px inherit;cursor:pointer}
+button:disabled{opacity:.4;cursor:not-allowed}.muted{background:#26354d}.danger{background:#8d3444}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.cardhead{display:flex;align-items:center;justify-content:space-between;gap:12px}.card h2{margin:0;font-size:18px}.status{font-size:12px;border-radius:999px;padding:6px 10px;background:#26354d;color:#bac8da}
+.status.running{background:#153d35;color:#83e2bd}.status.error{background:#49252d;color:#ffadb7}
+.meta{color:#95a4ba;font-size:13px;line-height:1.8;margin:14px 0}.actions{display:flex;gap:8px;flex-wrap:wrap}
+.logs{margin-top:16px;background:#090f1c;border:1px solid #26344b;border-radius:10px;padding:10px;max-height:220px;overflow:auto;font:12px/1.6 ui-monospace,monospace;color:#b5c4d9;white-space:pre-wrap;overflow-wrap:anywhere}
+.notice{color:#91a0b7;font-size:12px;margin-top:20px;line-height:1.7}#message{min-height:20px;color:#a9bad0;font-size:13px;margin:8px 0 16px}
+@media(max-width:720px){.grid{grid-template-columns:1fr}.top{align-items:flex-start;flex-direction:column}.auth{align-items:stretch;flex-direction:column}}
+</style>
+</head>
+<body><main>
+<header class="top"><div><h1>AsyrofOTP Operations</h1><p class="sub">Satu tempat untuk Auto Sync dan WhatsApp JPM.</p></div><span class="pill">PRIVATE CONTROL PLANE</span></header>
+<section class="auth"><input id="token" type="password" autocomplete="current-password" placeholder="Panel access token"><button id="connect">Connect</button><button id="refresh" class="muted" disabled>Refresh</button></section>
+<div id="message" role="status"></div>
+<section id="services" class="grid" aria-live="polite"></section>
+<p class="notice">Kontrol hanya berlaku untuk proses yang dijalankan oleh panel ini. Token tidak ditampilkan kembali. Jangan publikasikan panel tanpa HTTPS dan pembatasan akses jaringan. Status konfigurasi hanya menampilkan nama file yang belum tersedia, bukan isi atau nilai rahasia.</p>
+</main>
+<script>
+const $=s=>document.querySelector(s), tokenInput=$('#token'), connect=$('#connect'), refresh=$('#refresh'), root=$('#services');
+tokenInput.value=sessionStorage.getItem('ops-token')||'';
+function auth(){return {'authorization':'Bearer '+tokenInput.value,'content-type':'application/json'}}
+function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+async function load(){
+  const res=await fetch('/api/status',{headers:auth()});const data=await res.json();
+  if(!res.ok)throw Error(data.error||'Tidak bisa mengambil status');
+  root.innerHTML=data.services.map(s=>`<article class="card">
+    <div class="cardhead"><h2>${s.id==='auto-sync'?'Auto Sync Worker':'WhatsApp JPM'}</h2><span class="status ${s.status==='running'?'running':''}">${escapeHtml(s.status)}</span></div>
+    <div class="meta">PID: ${s.pid??'—'} · Uptime: ${s.uptimeSeconds}s<br>Config: ${s.config.valid?'siap':'belum lengkap'}${s.config.missing.length?'<br>Perlu: '+s.config.missing.map(escapeHtml).join(', '):''}</div>
+    <div class="actions"><button data-action="start" data-id="${s.id}" ${s.status==='running'||!s.config.valid?'disabled':''}>Start</button><button class="muted" data-action="restart" data-id="${s.id}" ${s.status!=='running'?'disabled':''}>Restart</button><button class="danger" data-action="stop" data-id="${s.id}" ${s.status!=='running'?'disabled':''}>Stop</button></div>
+    <div class="logs">${s.recentLogs.length?s.recentLogs.map(x=>escapeHtml('['+x.at.slice(11,19)+'] '+x.line)).join('\n'):'Belum ada log dari proses yang dikelola panel.'}</div>
+  </article>`).join('');
+  $('#message').textContent='Status diperbarui · '+new Date(data.serverTime).toLocaleString();
+}
+connect.onclick=async()=>{sessionStorage.setItem('ops-token',tokenInput.value);refresh.disabled=false;try{await load()}catch(e){$('#message').textContent=e.message}};
+refresh.onclick=()=>load().catch(e=>$('#message').textContent=e.message);
+root.onclick=async e=>{const b=e.target.closest('button[data-action]');if(!b)return;const action=b.dataset.action,id=b.dataset.id;
+ if(!confirm(action.toUpperCase()+' '+id+'?'))return;b.disabled=true;
+ try{const res=await fetch('/api/services/'+id+'/'+action,{method:'POST',headers:auth(),body:JSON.stringify({confirm:true})});const d=await res.json();if(!res.ok)throw Error(d.error||'Action gagal');await load()}catch(err){$('#message').textContent=err.message}finally{b.disabled=false}};
+if(tokenInput.value){refresh.disabled=false;load().catch(e=>$('#message').textContent=e.message)}
+</script></body></html>
