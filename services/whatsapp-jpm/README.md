@@ -1,16 +1,12 @@
-# WhatsApp JPM module
+# WhatsApp JPM service
 
-This is the target location for the existing ResBot JPM bot source.
+The original ResBot JPM 2.4.1 ZIP was inspected. Its source is prepared for import into `app/`, with the original plugins retained and these changes planned/applied in the prepared patch: group blacklist commands, default 100-member minimum, JSON configuration overlay, and configurable conservative send delay.
 
-The original ZIP archive was not available during this repository update. The runtime has therefore not been reconstructed or replaced with guessed code.
+**Import status:** the source archive has not yet been committed to this repository. Do not run the installer until `source/resbot-jpm-master.tar.gz` is present.
 
-## Import requirements
+After the archive is committed:
+```sh
+sh services/whatsapp-jpm/install.sh
+```
 
-1. Import the original source while preserving every existing plugin and command.
-2. Keep current JPM/JPMTag/AutoJPM/AutoReply/PushKontak behavior intact.
-3. Add configurable group blacklist support without introducing group whitelist requirements.
-4. Put new operational settings in `config.json`.
-5. Keep session databases, QR credentials, and secrets outside version control.
-6. Use conservative pacing and respect WhatsApp platform limits.
-
-See [the unified panel architecture](../../docs/UNIFIED-OPS-PANEL.md).
+Edit `app/config.json`; start in development mode first. Keep session files and credentials out of Git. No account rotation or parallel broadcast mechanism is included.
