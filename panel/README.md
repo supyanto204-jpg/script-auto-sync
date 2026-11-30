@@ -1,12 +1,11 @@
 # Unified operations panel
 
-This directory is reserved for the authenticated operations UI.
+A Node.js control plane using built-in modules. Run with `npm run panel`.
 
-The UI should consume a server-side control adapter and display:
-- Auto-sync worker status and last successful poll.
-- WhatsApp JPM connection and runtime status.
-- Sanitized recent logs and structured error report references.
-- Configuration validation state (never secret values).
-- Allowlisted start, stop, and restart actions with confirmation and audit logging.
+- Requires `OPS_PANEL_TOKEN` (at least 32 characters).
+- Binds to `127.0.0.1` by default; use a protected HTTPS reverse proxy only if remote access is required.
+- Exposes fixed start/stop/restart actions for the root worker and WhatsApp JPM process; no arbitrary shell or path execution.
+- Shows service status, config-file presence, and recent in-memory logs.
+- Writes administrative action records to `logs/ops-audit.jsonl`.
 
-No panel controls are active yet. Do not expose a public unauthenticated endpoint or arbitrary command execution. The panel should be implemented only after the server-side authorization and process-supervisor contract is in place.
+The panel manages only processes it starts itself. Stop existing standalone Pterodactyl processes before starting duplicates through the panel. The WhatsApp source import is not complete until its archive and installer are committed.
