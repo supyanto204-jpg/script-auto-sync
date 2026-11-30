@@ -3,3 +3,9 @@ config.json
 backups/
 *.log
 .env
+services/whatsapp-jpm/app/node_modules/
+services/whatsapp-jpm/app/sessions/
+services/whatsapp-jpm/app/config.json
+services/whatsapp-jpm/app/local.config.js
+services/whatsapp-jpm/app/data/*.sqlite
+logs/
