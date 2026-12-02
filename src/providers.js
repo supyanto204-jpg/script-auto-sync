@@ -175,7 +175,7 @@ async function pollWijayaDeposit(deposit, config, timeoutMs, logger = null) {
   const p = config.providers.wijayaPay;
   if (!p.statusPath || String(p.statusPath).startsWith('SET_')) throw new Error('WijayaPay official status endpoint has not been configured');
   if (!p.apiKey || !p.merchantCode || String(p.apiKey).startsWith('YOUR_') || String(p.merchantCode).startsWith('YOUR_')) throw new Error('WijayaPay credentials not configured');
-  const reference = String(deposit.payment_reference || deposit.reference_id || '');
+  const reference = String(deposit.reference_id || '');
   if (!reference) throw new Error('Deposit payment reference missing');
   const method = String(p.method || 'GET').toUpperCase();
   const url = urlFor(p.baseUrl, p.statusPath);

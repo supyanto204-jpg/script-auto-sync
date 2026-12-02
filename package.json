@@ -3,12 +3,17 @@
   "version": "1.0.0",
   "private": true,
   "type": "commonjs",
-  "engines": { "node": ">=18" },
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "start": "node src/index.js",
     "panel": "node panel/server.js",
-    "check": "node --check src/index.js && node --check src/providers.js && node --check src/reconcile.js && node --check src/backup.js && node --check src/error-reporter.js && node --check panel/server.js",
+    "check": "node --check src/index.js && node --check src/notifications.js && node --check src/providers.js && node --check src/reconcile.js && node --check src/error-reporter.js && node --check panel/server.js",
     "test": "node --test"
   },
-  "dependencies": { "pg": "^8.13.1", "undici": "^6.21.3" }
+  "dependencies": {
+    "pg": "^8.13.1",
+    "undici": "^6.21.3"
+  }
 }
