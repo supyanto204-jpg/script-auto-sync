@@ -46,6 +46,30 @@ function safeUrl(input) {
 function safeHeaders(headers = {}) {
   return Object.fromEntries(Object.entries(headers).map(([key, value]) => [key, redactValue(value, key)]));
 }
+function secretFingerprint(value) {
+  const text = String(value == null ? '' : value);
+  return { redacted:true, length:text.length, fingerprint:crypto.createHash('sha256').update(text).digest('hex').slice(0, 12) };
+}
+function requestDiagnostics(inputUrl, method, headers, body) {
+  const url = new URL(String(inputUrl));
+  const query = {};
+  for (const [key, value] of url.searchParams.entries()) {
+    query[key] = /authorization|api.?key|token|secret|password|signature|cookie/i.test(key)
+      ? secretFingerprint(value) : value;
+  }
+  let safeBody = body;
+  if (typeof safeBody === 'string') {
+    try { safeBody = redactValue(JSON.parse(safeBody)); }
+    catch { safeBody = '[non-JSON body omitted]'; }
+  } else if (safeBody && typeof safeBody === 'object') safeBody = redactValue(safeBody);
+  return {
+    method,
+    url:safeUrl(url),
+    queryParameters:query,
+    headers:safeHeaders(headers),
+    body:safeBody == null ? null : safeBody,
+  };
+}
 function emit(logger, level, event, fields) {
   if (logger && typeof logger[level] === 'function') logger[level](event, fields);
 }
@@ -59,14 +83,10 @@ async function jsonRequest(url, options = {}, timeoutMs = 9000, logger = null, c
   const requestHeaders = context.backendCompatible
     ? { Authorization: options.headers?.Authorization, 'Content-Type': 'application/json' }
     : { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'AsyrofOTP-AutoSync/1.1 (+https://asyrofotp.my.id)', ...(options.headers || {}) };
-  let requestBody = options.body;
-  if (typeof requestBody === 'string') {
-    try { requestBody = redactValue(JSON.parse(requestBody)); } catch { requestBody = '[non-JSON body omitted]'; }
-  } else if (requestBody && typeof requestBody === 'object') requestBody = redactValue(requestBody);
+  const requestDiagnostic = requestDiagnostics(url, method, requestHeaders, options.body);
   emit(logger, 'info', 'provider_request', {
     requestId, provider: context.provider || 'unknown', operation: context.operation || 'request',
-    method, url: safeUrl(url), headers: safeHeaders(requestHeaders),
-    body: requestBody == null ? null : requestBody, timeoutMs
+    request:requestDiagnostic, timeoutMs
   });
 
   const controller = new AbortController();
@@ -86,7 +106,7 @@ async function jsonRequest(url, options = {}, timeoutMs = 9000, logger = null, c
     try { parsed = body ? JSON.parse(body) : {}; }
     catch (error) { parseError = error.message; }
     const responseHeaders = Object.fromEntries([...response.headers.entries()].map(([key, value]) => [key, redactValue(value, key)]));
-    responseDiagnostic = { requestId, provider:context.provider || 'unknown', operation:context.operation || 'request', method, url:safeUrl(url), status:response.status, statusText:response.statusText, durationMs, responseHeaders, responseBody:parsed === null ? body : parsed, rawBody:body };
+    responseDiagnostic = { requestId, provider:context.provider || 'unknown', operation:context.operation || 'request', request:requestDiagnostic, method, url:safeUrl(url), status:response.status, statusText:response.statusText, durationMs, responseHeaders, responseBody:parsed === null ? body : parsed, rawBody:body };
     emit(logger, response.ok && !parseError ? 'info' : 'warn', 'provider_response', {
       requestId, provider: context.provider || 'unknown', operation: context.operation || 'request',
       status: response.status, statusText: response.statusText, ok: response.ok,
@@ -107,10 +127,14 @@ async function jsonRequest(url, options = {}, timeoutMs = 9000, logger = null, c
     return parsed;
   } catch (error) {
     const normalized = error.name === 'AbortError' ? new Error('Provider request timeout after ' + timeoutMs + 'ms') : error;
-    if (responseDiagnostic) normalized.providerContext = responseDiagnostic;
+    normalized.providerContext = responseDiagnostic || {
+      requestId, provider:context.provider || 'unknown', operation:context.operation || 'request',
+      request:requestDiagnostic, durationMs:Date.now() - startedAt,
+      transportError:{ name:normalized.name, message:normalized.message }
+    };
     emit(logger, 'error', 'provider_request_error', {
       requestId, provider: context.provider || 'unknown', operation: context.operation || 'request',
-      method, url: safeUrl(url), durationMs: Date.now() - startedAt,
+      request:requestDiagnostic, durationMs: Date.now() - startedAt,
       message: normalized.message, stack: normalized.stack
     });
     throw normalized;
