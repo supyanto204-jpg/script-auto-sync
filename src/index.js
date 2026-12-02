@@ -4,8 +4,8 @@ const path = require('node:path');
 const { Pool } = require('pg');
 const { pollOtpOrder, pollWijayaDeposit, getProviderCooldown, closeProviderAgents } = require('./providers');
 const { reconcile } = require('./reconcile');
-const { createBackup } = require('./backup');
 const { createErrorReporter } = require('./error-reporter');
+const { notifyOtpSuccess, notifyDepositSuccess } = require('./notifications');
 
 const configFile = path.resolve(process.cwd(), 'config.json');
 if (!fs.existsSync(configFile)) throw new Error('config.json not found. Copy config.example.json to config.json and fill credentials.');
@@ -27,7 +27,7 @@ const RECON_MS = Math.max(60000, Number(intervals.reconciliationMs)||300000);
 const TIMEOUT = Math.max(3000, Number(intervals.providerTimeoutMs)||9000);
 const BATCH = Math.min(100, Math.max(1, Number(intervals.batchSize)||20));
 const ORDER_POLL_INTERVAL_MS = Math.max(POLL_MS, Number(intervals.orderPollIntervalMs)||15000);
-let stopping = false, polling = false, reconciling = false, backupTimer = null, lockClient = null;
+let stopping = false, polling = false, reconciling = false, lockClient = null;
 
 async function acquireLock() {
   lockClient = await pool.connect();
@@ -73,7 +73,7 @@ function validatePaidAmount(deposit, received) {
   return { principal, paid };
 }
 async function settleDeposit(deposit, payment) {
-  if (payment.paymentReference && payment.paymentReference !== String(deposit.payment_reference || deposit.reference_id)) throw new Error('Payment reference mismatch');
+  if (payment.paymentReference && payment.paymentReference !== String(deposit.reference_id)) throw new Error('Payment reference mismatch');
   if (payment.qrisId && deposit.qris_id && payment.qrisId !== String(deposit.qris_id)) throw new Error('Payment transaction reference mismatch');
   if (payment.status === 'success') {
     const { principal, paid } = validatePaidAmount(deposit, payment.amount);
@@ -104,8 +104,8 @@ async function pollCycle() {
   if (polling || stopping) return;
   polling = true;
   try {
-    const orders = await pool.query("SELECT * FROM orders WHERE status = 'pending' AND created_at > NOW() - INTERVAL '30 minutes' AND server IN ('premium','ekonomi6') AND COALESCE(last_checked_at,last_synced_at,created_at) <= NOW() - ($2::bigint * INTERVAL '1 millisecond') ORDER BY COALESCE(last_checked_at,last_synced_at,created_at) ASC LIMIT $1", [BATCH, ORDER_POLL_INTERVAL_MS]);
-    logger.info('otp_poll_batch_selected', { count:orders.rowCount, orderIds:orders.rows.map(row=>row.order_id), statuses:['pending'], perOrderIntervalMs:ORDER_POLL_INTERVAL_MS, batchSize:BATCH });
+    const orders = await pool.query("SELECT * FROM orders WHERE status IN ('pending','received') AND created_at > NOW() - INTERVAL '30 minutes' AND server IN ('premium','ekonomi6') AND COALESCE(last_checked_at,last_synced_at,created_at) <= NOW() - ($2::bigint * INTERVAL '1 millisecond') ORDER BY COALESCE(last_checked_at,last_synced_at,created_at) ASC LIMIT $1", [BATCH, ORDER_POLL_INTERVAL_MS]);
+    logger.info('otp_poll_batch_selected', { count:orders.rowCount, orderIds:orders.rows.map(row=>row.order_id), statuses:['pending','received'], perOrderIntervalMs:ORDER_POLL_INTERVAL_MS, batchSize:BATCH });
     for (const order of orders.rows) {
       if (stopping) break;
       const providerName = order.server === 'premium' ? 'PREMIUM' : 'EKONOMI';
@@ -113,7 +113,7 @@ async function pollCycle() {
       if (cooldownUntil) { logger.info('provider_poll_skipped_cooldown', { provider:providerName, orderId:order.order_id, retryAt:new Date(cooldownUntil).toISOString() }); continue; }
       try { await pollOrder(order); }
       catch (error) {
-        await pool.query("UPDATE orders SET last_checked_at=NOW(), sync_attempt_count=COALESCE(sync_attempt_count,0)+1 WHERE id=$1 AND status = 'pending'", [order.id]).catch(dbError => logger.error('otp_poll_failure_timestamp_failed', { orderId:order.order_id, message:dbError.message }));
+        await pool.query("UPDATE orders SET last_checked_at=NOW(), sync_attempt_count=COALESCE(sync_attempt_count,0)+1 WHERE id=$1 AND status IN ('pending','received')", [order.id]).catch(dbError => logger.error('otp_poll_failure_timestamp_failed', { orderId:order.order_id, message:dbError.message }));
         const report = errorReporter.report(error, { event:'otp_poll_failed', orderId:order.order_id, server:order.server, status:order.status });
         logger.warn('otp_poll_failed', { orderId:order.order_id, server:order.server, message:error.message, stack:error.stack, errorReport:report?.file || null, reportId:report?.reportId || null });
       }
@@ -131,9 +131,26 @@ async function pollCycle() {
         logger.warn('deposit_poll_failed', { referenceId:deposit.reference_id, message:error.message, stack:error.stack, errorReport:report?.file || null, reportId:report?.reportId || null });
       }
     }
+    await retryPendingNotifications();
   } catch (error) { reportError(error, { event:'poll_cycle_failed' }); }
   finally { polling = false; }
 }
+
+async function retryPendingNotifications() {
+  const otpRows = await pool.query("SELECT * FROM orders WHERE status IN ('received','success') AND otp_code IS NOT NULL AND notified_at IS NULL ORDER BY received_at NULLS LAST, created_at ASC LIMIT $1", [BATCH]);
+  for (const order of otpRows.rows) {
+    if (stopping) break;
+    try { await notifyOtpSuccess(pool, config, order, logger); }
+    catch (error) { logger.warn('otp_success_notification_failed', { orderId:order.order_id, message:error.message }); }
+  }
+  const depositRows = await pool.query("SELECT * FROM deposits WHERE status='success' AND notified_at IS NULL ORDER BY paid_at NULLS LAST, created_at ASC LIMIT $1", [BATCH]);
+  for (const deposit of depositRows.rows) {
+    if (stopping) break;
+    try { await notifyDepositSuccess(pool, config, deposit, logger); }
+    catch (error) { logger.warn('deposit_success_notification_failed', { referenceId:deposit.reference_id, message:error.message }); }
+  }
+}
+
 async function reconciliationCycle() {
   if (reconciling || stopping) return;
   reconciling = true;
@@ -141,27 +158,9 @@ async function reconciliationCycle() {
   catch (error) { reportError(error, { event:'reconciliation_failed' }); }
   finally { reconciling = false; }
 }
-function localParts(date, timezone) {
-  return new Intl.DateTimeFormat('en-GB', { timeZone:timezone, year:'numeric', month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit', second:'2-digit', hourCycle:'h23' }).formatToParts(date).reduce((a,p)=>(a[p.type]=p.value,a), {});
-}
-function scheduleHourlyBackup() {
-  if (stopping || config.backup?.enabled !== true) return;
-  const timezone = config.backup.timezone || 'Asia/Jakarta';
-  const now = new Date(), p = localParts(now, timezone);
-  const utcAtLocalHour = Date.UTC(Number(p.year), Number(p.month)-1, Number(p.day), Number(p.hour));
-  const offset = utcAtLocalHour - now.getTime();
-  const nextHour = Date.UTC(Number(p.year), Number(p.month)-1, Number(p.day), Number(p.hour)+1) - offset;
-  backupTimer = setTimeout(async () => {
-    if (stopping) return;
-    try { await createBackup(pool, config, logger); }
-    catch (error) { reportError(error, { event:'hourly_backup_failed' }); }
-    scheduleHourlyBackup();
-  }, Math.max(1000, nextHour - Date.now()));
-}
 async function shutdown(signal) {
   if (stopping) return;
   stopping = true;
-  if (backupTimer) clearTimeout(backupTimer);
   logger.info('worker_stopping', { signal });
   if (lockClient) {
     await lockClient.query("SELECT pg_advisory_unlock(hashtext('asyrofotp-pterodactyl-auto-sync'))").catch(()=>{});
@@ -184,11 +183,10 @@ process.on('SIGTERM', () => shutdown('SIGTERM'));
 async function main() {
   await pool.query('SELECT 1');
   await acquireLock();
-  logger.info('worker_started', { pendingPollMs:POLL_MS, orderPollIntervalMs:ORDER_POLL_INTERVAL_MS, batchSize:BATCH, reconciliationMs:RECON_MS, backupTimezone:config.backup?.timezone || 'Asia/Jakarta' });
+  logger.info('worker_started', { pendingPollMs:POLL_MS, orderPollIntervalMs:ORDER_POLL_INTERVAL_MS, batchSize:BATCH, reconciliationMs:RECON_MS });
   await pollCycle();
   await reconciliationCycle();
   setInterval(pollCycle, POLL_MS);
   setInterval(reconciliationCycle, RECON_MS);
-  scheduleHourlyBackup();
 }
 main().catch(error => { reportError(error, { event:'worker_fatal' }); process.exit(1); });

@@ -3,8 +3,8 @@
 This is a standalone Node.js process for a Pterodactyl server. It is not a Vercel Function and does not deploy to Vercel. It connects directly to the same PostgreSQL database used by the AsyrofOTP backend.
 
 ## Schedules
-- Pending deposits: poll every 5 seconds.
-- OTP polling cycle runs every 5 seconds, but each active OTP order is checked at most once per `orderPollIntervalMs` (default 15 seconds). Only `pending` and `received` orders are eligible; terminal orders are excluded. Failed requests also update the last-check timestamp so a failing provider is not hammered every cycle.
+- Pending WijayaPay deposits: poll every 5 seconds using the deposit's `DEP...` reference ID.
+- OTP polling cycle runs every 5 seconds, but each active OTP order is checked at most once per `orderPollIntervalMs` (default 15 seconds). Both `pending` and `received` orders are eligible; terminal orders are excluded. Failed requests also update the last-check timestamp so a failing provider is not hammered every cycle.
 - OTP polling is sequential and oldest-check-first; reduce `batchSize` or increase `orderPollIntervalMs` if provider rate limits are strict.
 
 ## Provider connection and rate-limit handling
@@ -15,22 +15,23 @@ This is a standalone Node.js process for a Pterodactyl server. It is not a Verce
 - Do not add fake `X-Forwarded-For`, `X-Real-IP`, or similar headers. They do not change the TCP source IP and may violate provider rules.
 
 ## Automatic error reports
-When a worker operation fails, the worker writes a separate JSON report to `logs/errors/error-<timestamp>-<id>.json` and appends it to `logs/errors/errors.jsonl`. Reports include the error name/message/stack, event context, and Node runtime metadata. Sensitive values such as credentials, database URLs, bearer tokens, signatures, and passwords are redacted. Reports are generated for OTP polling failures, deposit polling failures, poll-cycle failures, reconciliation failures, backup failures, startup failures, uncaught exceptions, and unhandled promise rejections. Keep `logs/` on persistent storage and restrict access because reports can contain operational identifiers.
+When a worker operation fails, the worker writes a separate JSON report to `logs/errors/error-<timestamp>-<id>.json` and appends it to `logs/errors/errors.jsonl`. Reports include the error name/message/stack, event context, and Node runtime metadata. Sensitive values such as credentials, database URLs, bearer tokens, signatures, and passwords are redacted. Reports are generated for OTP polling failures, deposit polling failures, poll-cycle failures, reconciliation failures, startup failures, uncaught exceptions, and unhandled promise rejections. Keep `logs/` on persistent storage and restrict access because reports can contain operational identifiers.
 
 ## Provider request logs
 Every provider call logs a request record (method, sanitized URL/headers/body, provider, operation, order/reference ID), the complete response (HTTP status, duration, response headers, parsed body and raw body), and errors with stack traces. API keys, tokens, signatures, passwords and similar credential fields are redacted from request logs. Treat provider responses as sensitive because they may contain phone numbers and OTP messages; restrict access to Pterodactyl console logs and retention.
 - Balance reconciliation: every 5 minutes.
-- Database snapshot backup: at every local clock-hour boundary (00:00, 01:00, 02:00, ...), timezone defaults to Asia/Jakarta. It is not scheduled one hour after process start.
 - PostgreSQL advisory lock prevents two copies from running concurrently.
 
 ## Install on Pterodactyl
 1. Select Node.js 18 or newer.
 2. Upload/clone this repository into the server.
 3. Copy `config.example.json` to `config.json`.
-4. Fill PostgreSQL and provider credentials/endpoints.
+4. Fill PostgreSQL, provider, and Telegram notification credentials/endpoints.
 5. Run `npm install`, then `npm run check` and `npm test`.
 6. Startup command: `npm start`.
-7. Keep the `backups/` directory on persistent storage.
+
+## Telegram success notifications
+Set `notifications.telegramBotToken`, `notifications.otpChatId`, and `notifications.depositChatId`, or use `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHANNEL_OTP_ID`, and `TELEGRAM_CHANNEL_DEPOSIT_ID`. OTP and successful deposit messages use the rich-message format from the main AsyrofOTP backend. The worker sets `notified_at` only after Telegram confirms delivery and retries unsent notifications on later polling cycles.
 
 ## Provider configuration
 - PREMIUM (SMSCode) must use `https://api.smscode.gg/v1` — do not use `https://smscode.gg` because that is the website host and may return the HTML login page with HTTP 200. The worker calls GET `/orders/{order_id}` with `Authorization: Bearer <API token>` and validates the JSON `{ success: true, data: ... }` envelope. Generate the API token from SMSCode Account Settings.
@@ -47,5 +48,3 @@ Set the correct opening balance for every account in `openingBalanceByUserId` be
 ## Data and status compatibility
 Order states use the exact backend strings: `pending`, `received`, `success`, `cancelled`, and `expired`. Transaction table status uses `success` or `failed` as in the backend. Deposit settlement credits only `deposits.amount`; an overpayment/QRIS unique amount is not added to user balance. The provider's payment reference is checked and amount must be at least the deposit principal.
 
-## Backup
-Backups include all tables in the PostgreSQL `public` schema using a repeatable-read, read-only snapshot. Files use the website-compatible ASYROF01 AES-256-GCM + gzip envelope and configured encryption key. Protect backups and encryption keys as production secrets.
